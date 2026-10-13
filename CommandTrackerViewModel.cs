@@ -3,6 +3,8 @@ using Rhino.Collections;
 using Rhino.Commands;
 using Rhino.FileIO;
 using System;
+using System.Globalization;
+using System.IO;
 using System.Text;
 
 namespace CommandTracker
@@ -16,11 +18,10 @@ namespace CommandTracker
     private const int MINOR = 1;
     private ArchivableDictionary m_command_dictionary;
     private ArchivableDictionary m_save_history;
+    private string m_pending_save_key;
+    private DateTime m_pending_save_time;
 
-    private static EventHandler<DocumentEventArgs> g_new_document;
-    private static EventHandler<DocumentOpenEventArgs> g_end_open_document;
-    private static EventHandler<DocumentSaveEventArgs> g_begin_save_document;
-    private static EventHandler<CommandEventArgs> g_end_command;
+    private static bool g_events_hooked;
 
     /// <summary>
     /// Constructor
@@ -28,8 +29,6 @@ namespace CommandTracker
     public CommandTrackerViewModel(uint documentSerialNumber)
     {
       DocumentSerialNumber = documentSerialNumber;
-
-      HookRhinoEvents();
     }
 
     /// <summary>
@@ -38,7 +37,7 @@ namespace CommandTracker
     public uint DocumentSerialNumber { get; private set; }
 
     /// <summary>
-    /// This view model's document serial number
+    /// This view model's document
     /// </summary>
     public RhinoDoc Document => RhinoDoc.FromRuntimeSerialNumber(DocumentSerialNumber);
 
@@ -92,7 +91,7 @@ namespace CommandTracker
     public int CommandCount => CommandDictionary.Count;
 
     /// <summary>
-    /// Returns the number of ssaves logged in the save dictionary
+    /// Returns the number of saves logged in the save dictionary
     /// </summary>
     public int SaveCount => SaveDictionary.Count;
 
@@ -101,13 +100,32 @@ namespace CommandTracker
     /// </summary>
     public void ClearAllHistory()
     {
+      bool modified = CommandCount > 0 || SaveCount > 0;
       CommandDictionary.Clear();
       SaveDictionary.Clear();
+      if (modified)
+        SetDocumentModified();
     }
 
+    /// <summary>
+    /// Clears save history
+    /// </summary>
     public void ClearSaveHistory()
     {
+      bool modified = SaveCount > 0;
       SaveDictionary.Clear();
+      if (modified)
+        SetDocumentModified();
+    }
+
+    /// <summary>
+    /// Flags the document as modified so the cleared history is saved
+    /// </summary>
+    private void SetDocumentModified()
+    {
+      RhinoDoc doc = Document;
+      if (null != doc)
+        doc.Modified = true;
     }
 
     /// <summary>
@@ -150,7 +168,7 @@ namespace CommandTracker
       foreach (string k in keys)
       {
         if (commands.TryGetInteger(k, out int value))
-          sb.AppendFormat($"\t{k} ({value})\n");
+          sb.Append($"\t{k} ({value})\n");
       }
 
       ArchivableDictionary saves = SaveDictionary;
@@ -162,7 +180,7 @@ namespace CommandTracker
         foreach (string k in keys)
         {
           if (saves.TryGetString(k, out string value))
-            sb.AppendFormat($"\t{k} ({value})\n");
+            sb.Append($"\t{k} ({value})\n");
         }
       }
 
@@ -171,68 +189,96 @@ namespace CommandTracker
     }
 
     /// <summary>
-    /// Hook up Rhino event watchers
+    /// Hooks or unhooks the Rhino event watchers that do the tracking. Called
+    /// when the plug-in loads and whenever command tracking is toggled.
     /// </summary>
-    private static void HookRhinoEvents()
+    internal static void HookRhinoEvents(bool enable)
     {
-      if (null == g_new_document)
-        RhinoDoc.NewDocument += g_new_document = OnNewDocument;
+      if (enable == g_events_hooked)
+        return;
 
-      if (null == g_end_open_document)
-        RhinoDoc.EndOpenDocument += g_end_open_document = OnEndOpenDocument;
+      if (enable)
+      {
+        RhinoDoc.BeginSaveDocument += OnBeginSaveDocument;
+        RhinoDoc.EndSaveDocument += OnEndSaveDocument;
+        Rhino.Commands.Command.EndCommand += OnEndCommand;
+      }
+      else
+      {
+        RhinoDoc.BeginSaveDocument -= OnBeginSaveDocument;
+        RhinoDoc.EndSaveDocument -= OnEndSaveDocument;
+        Rhino.Commands.Command.EndCommand -= OnEndCommand;
+      }
 
-      if (null == g_begin_save_document)
-        RhinoDoc.BeginSaveDocument += g_begin_save_document = OnBeginSaveDocument;
-
-      if (null == g_end_command)
-        Rhino.Commands.Command.EndCommand += g_end_command = OnEndCommand;
+      g_events_hooked = enable;
     }
 
-    /// <summary>
-    /// RhinoDoc.NewDocument event handler
-    /// </summary>
-    public static void OnNewDocument(object sender, DocumentEventArgs args)
-    {
-      // Create a new view model
-      CommandTrackerViewModel.GetFromDocument(args.Document);
-    }
+    // Milliseconds keep rapid saves from colliding; the UTC offset keeps times
+    // unambiguous across time zones. Older files use "yyyy-MM-dd HH:mm:ss",
+    // which still sorts correctly alongside this format.
+    internal const string dateFormat = "yyyy-MM-dd HH:mm:ss.fff zzz";
 
     /// <summary>
-    /// RhinoDoc.EndOpenDocument event handler
-    /// </summary>
-    public static void OnEndOpenDocument(object sender, DocumentOpenEventArgs args)
-    {
-      // Create a new view model
-      CommandTrackerViewModel.GetFromDocument(args.Document);
-    }
-
-    internal const string dateFormat = "yyyy-MM-dd HH:mm:ss";
-
-    /// <summary>
-    /// RhinoDoc.EndSaveDocument event handler
+    /// RhinoDoc.BeginSaveDocument event handler
     /// </summary>
     public static void OnBeginSaveDocument(object sender, DocumentSaveEventArgs args)
     {
-      if (CommandTrackerPlugIn.Instance.CommandTrackingEnabled)
+      if (args.ExportSelected)
+        return;
+
+      // Only .3dm files carry plug-in data
+      if (!string.Equals(Path.GetExtension(args.FileName), ".3dm", StringComparison.OrdinalIgnoreCase))
+        return;
+
+      CommandTrackerViewModel vm = GetFromDocument(args.Document);
+      if (null != vm)
       {
-        CommandTrackerViewModel vm = GetFromDocument(args.Document);
-        if (null != vm)
-        {
-          DateTime date = DateTime.Now;
-          string key = date.ToString(dateFormat);
-          string value = $"{Environment.UserName}";
-          ArchivableDictionary saves = vm.SaveDictionary;
-          saves.Set(key, value);
-        }
+        // Plug-in data is written during the save, so the entry must be added
+        // now. OnEndSaveDocument removes it if the file was not written.
+        DateTime date = DateTime.Now;
+        string key = date.ToString(dateFormat, CultureInfo.InvariantCulture);
+        vm.SaveDictionary.Set(key, Environment.UserName);
+        vm.m_pending_save_key = key;
+        vm.m_pending_save_time = date;
       }
     }
 
     /// <summary>
-    /// RhinoDoc.EndOpenDocument handler
+    /// RhinoDoc.EndSaveDocument event handler
+    /// </summary>
+    public static void OnEndSaveDocument(object sender, DocumentSaveEventArgs args)
+    {
+      CommandTrackerViewModel vm = GetFromDocument(args.Document);
+      if (null == vm || null == vm.m_pending_save_key)
+        return;
+
+      // A save may write to a temporary file that is then moved into place
+      // (Mac safe-save), so also check the document's final path.
+      bool written = WasWrittenSince(args.FileName, vm.m_pending_save_time)
+        || WasWrittenSince(args.Document?.Path, vm.m_pending_save_time);
+      if (!written)
+        vm.SaveDictionary.Remove(vm.m_pending_save_key);
+
+      vm.m_pending_save_key = null;
+    }
+
+    /// <summary>
+    /// Returns true if the file exists and was written at or after the given time
+    /// </summary>
+    private static bool WasWrittenSince(string path, DateTime time)
+    {
+      if (string.IsNullOrEmpty(path) || !File.Exists(path))
+        return false;
+      // Allow for coarse file system timestamp resolution
+      return File.GetLastWriteTime(path) >= time.AddSeconds(-2);
+    }
+
+    /// <summary>
+    /// Command.EndCommand event handler
     /// </summary>
     private static void OnEndCommand(object sender, CommandEventArgs args)
     {
-      if (CommandTrackerPlugIn.Instance.CommandTrackingEnabled && args.CommandResult == Result.Success)
+      if (args.CommandResult == Result.Success)
       {
         CommandTrackerViewModel vm = GetFromDocument(args.Document);
         if (null != vm)
@@ -283,13 +329,13 @@ namespace CommandTracker
           {
             ArchivableDictionary commands = archive.ReadDictionary();
             if (null != commands && options.OpenMode)
-              vm.CommandDictionary = commands.Clone();
+              vm.CommandDictionary = commands;
           }
           if (minor >= 1)
           {
             ArchivableDictionary saves = archive.ReadDictionary();
             if (null != saves && options.OpenMode)
-              vm.SaveDictionary = saves.Clone();
+              vm.SaveDictionary = saves;
           }
         }
       }

@@ -3,6 +3,7 @@ using Rhino;
 using Rhino.Commands;
 using Rhino.Input;
 using Rhino.Input.Custom;
+using Rhino.UI;
 
 namespace CommandTracker
 {
@@ -49,7 +50,8 @@ namespace CommandTracker
           if (count > 0 && mode == RunMode.Interactive)
           {
             string msg = "Are you sure you want to clear all command tracking history?";
-            DialogResult result = MessageBox.Show(msg, EnglishName, MessageBoxButtons.YesNo, MessageBoxType.Question, MessageBoxDefaultButton.No);
+            // Parent to this document's window; on Mac each document has its own
+            DialogResult result = MessageBox.Show(RhinoEtoApp.MainWindowForDocument(doc), msg, EnglishName, MessageBoxButtons.YesNo, MessageBoxType.Question, MessageBoxDefaultButton.No);
             if (result == DialogResult.No)
               continue;
           }

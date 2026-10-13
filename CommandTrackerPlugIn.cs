@@ -37,6 +37,7 @@ namespace CommandTracker
       {
         m_commandTrackingEnabled = value;
         Settings.SetBool(nameof(CommandTrackingEnabled), m_commandTrackingEnabled);
+        CommandTrackerViewModel.HookRhinoEvents(m_commandTrackingEnabled);
       }
     }
     private bool m_commandTrackingEnabled = true;
@@ -52,6 +53,7 @@ namespace CommandTracker
         if (settings.TryGetBool(nameof(CommandTrackingEnabled), out bool enabled))
           m_commandTrackingEnabled = enabled;
       }
+      CommandTrackerViewModel.HookRhinoEvents(m_commandTrackingEnabled);
       RhinoApp.WriteLine("Command tracking is {0}.", CommandTrackingEnabled ? "enabled" : "disabled");
       return LoadReturnCode.Success;
     }
