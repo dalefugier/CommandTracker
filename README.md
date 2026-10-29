@@ -3,6 +3,8 @@ CommandTracker
 
 CommandTracker is a simple utility plug-in that tracks the Rhino commands you run.
 
+CommandTracker is available in Rhino via the [PackageManager](https://www.rhino3d.com/features/package-manager/).
+
 Privacy
 -------
 CommandTracker stores the following in each .3dm file you save:
