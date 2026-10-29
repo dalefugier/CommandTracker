@@ -7,13 +7,13 @@
     <Copyright>Copyright © 2013-2026, Dale Fugier</Copyright>
     <Product>CommandTracker</Product>
     <Description>CommandTracker Plug-in for Rhinoceros®</Description>
-    <Version>9.0</Version>
+    <Version>9.0.26300.9401</Version>
     <NoWarn>$(NoWarn);1701;1702;NU1701</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Resources\**\*" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="RhinoCommon" Version="9.0.26286.6303-beta" ExcludeAssets="runtime" />
+    <PackageReference Include="RhinoCommon" Version="9.0.26300.9401" ExcludeAssets="runtime" />
   </ItemGroup>
 </Project>
